@@ -1,43 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { NavLink } from "react-router-dom";
 
+import { JOB_STATUS_LIST } from "../components/layout/NewQuoteModal";
+import MaterialFiltersModal from "../components/supplier/MaterialFiltersModal";
 import { DifferenceText } from "../components/supplier/SupplierCostCard";
 import { useFeedback } from "../components/ui/Feedback";
 import { TableSkeleton } from "../components/ui/Skeleton";
 import { formatCurrency, formatDate } from "../lib/format";
 import {
-    invoicedTotal,
-    quoteDifference,
-    type SupplierCost,
-} from "../lib/supplierCost";
+    NO_FILTERS,
+    describeFilters,
+    exportMaterialReport,
+    hasCost,
+    matchesFilters,
+    quoteTotals,
+    supplierNames,
+    type MaterialFilters,
+    type MaterialJob as Job,
+} from "../lib/materialPrices";
+import { invoicedTotal, quoteDifference } from "../lib/supplierCost";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
-
-type Job = {
-    id: string;
-    name: string;
-    address: string;
-    status?: string;
-    date: string;
-    supplierCost?: SupplierCost;
-};
-
-const FILTERS = ["All", "With supplier cost", "No supplier cost"] as const;
-type Filter = (typeof FILTERS)[number];
-
-const hasCost = (job: Job) =>
-    Boolean(
-        job.supplierCost &&
-            (job.supplierCost.supplier ||
-                job.supplierCost.quotedAmount !== null ||
-                job.supplierCost.invoices.length > 0),
-    );
 
 export default function MaterialPricesPage() {
     useDocumentTitle("Material Prices");
     const { toast } = useFeedback();
     const [jobs, setJobs] = useState<Job[] | null>(null);
     const [search, setSearch] = useState("");
-    const [filter, setFilter] = useState<Filter>("All");
+    const [filters, setFilters] = useState<MaterialFilters>(NO_FILTERS);
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const [newestFirst, setNewestFirst] = useState(true);
 
     useEffect(() => {
@@ -67,32 +57,19 @@ export default function MaterialPricesPage() {
     const shown = useMemo(() => {
         const term = search.trim().toLowerCase();
 
-        return rows.filter((job) => {
-            if (filter === "With supplier cost" && !hasCost(job)) return false;
-            if (filter === "No supplier cost" && hasCost(job)) return false;
+        return rows.filter(
+            (job) =>
+                matchesFilters(job, filters) &&
+                (!term ||
+                    job.address.toLowerCase().includes(term) ||
+                    job.name.toLowerCase().includes(term) ||
+                    (job.supplierCost?.supplier ?? "").toLowerCase().includes(term)),
+        );
+    }, [rows, search, filters]);
 
-            return (
-                !term ||
-                job.address.toLowerCase().includes(term) ||
-                job.name.toLowerCase().includes(term) ||
-                (job.supplierCost?.supplier ?? "").toLowerCase().includes(term)
-            );
-        });
-    }, [rows, search, filter]);
-
-    // Totals only count jobs that have a quote entered, so the difference adds up.
-    const totals = useMemo(() => {
-        const quoted = shown.filter((job) => job.supplierCost?.quotedAmount != null);
-        const quotedSum = quoted.reduce((sum, job) => sum + (job.supplierCost?.quotedAmount ?? 0), 0);
-        const invoicedSum = quoted.reduce((sum, job) => sum + invoicedTotal(job.supplierCost), 0);
-
-        return {
-            count: quoted.length,
-            quoted: quotedSum,
-            invoiced: invoicedSum,
-            difference: Math.round((quotedSum - invoicedSum) * 100) / 100,
-        };
-    }, [shown]);
+    const totals = useMemo(() => quoteTotals(shown), [shown]);
+    const suppliers = useMemo(() => supplierNames(rows), [rows]);
+    const active = describeFilters(filters);
 
     if (jobs === null) {
         return (
@@ -123,31 +100,45 @@ export default function MaterialPricesPage() {
                         className="w-full max-w-md rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200"
                     />
 
-                    <div className="flex flex-wrap gap-2">
-                        {FILTERS.map((item) => (
-                            <button
-                                key={item}
-                                type="button"
-                                onClick={() => setFilter(item)}
-                                aria-pressed={filter === item}
-                                className={`rounded-full px-3 py-1 text-xs font-medium ${
-                                    filter === item
-                                        ? "bg-gray-900 text-white"
-                                        : "border border-gray-300 bg-white text-gray-700 hover:bg-gray-100"
-                                }`}
-                            >
-                                {item}
-                            </button>
-                        ))}
-                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setFiltersOpen(true)}
+                        className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100"
+                    >
+                        Filters{active.length > 0 ? ` (${active.length})` : ""}
+                    </button>
+
+                    {active.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => setFilters(NO_FILTERS)}
+                            className="text-sm font-medium text-blue-600 hover:underline"
+                        >
+                            Clear
+                        </button>
+                    )}
 
                     <p className="ml-auto text-sm text-gray-500">
                         {shown.length} of {rows.length} jobs
                     </p>
+
+                    <button
+                        type="button"
+                        onClick={() =>
+                            exportMaterialReport(shown, [
+                                ...(search.trim() ? [`Search: ${search.trim()}`] : []),
+                                ...active,
+                            ])
+                        }
+                        disabled={shown.length === 0}
+                        className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:opacity-40"
+                    >
+                        Print report
+                    </button>
                 </div>
 
                 <div className="overflow-x-auto">
-                    <table className="w-full min-w-[860px] text-left text-sm">
+                    <table className="w-full min-w-[980px] text-left text-sm">
                         <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
                             <tr>
                                 <th className="px-6 py-3 font-semibold">Address</th>
@@ -161,6 +152,7 @@ export default function MaterialPricesPage() {
                                         Date {newestFirst ? "↓" : "↑"}
                                     </button>
                                 </th>
+                                <th className="px-6 py-3 font-semibold">Status</th>
                                 <th className="px-6 py-3 font-semibold">Supplier</th>
                                 <th className="px-6 py-3 text-right font-semibold">Quoted</th>
                                 <th className="px-6 py-3 text-right font-semibold">Invoiced</th>
@@ -183,11 +175,17 @@ export default function MaterialPricesPage() {
                                                 {job.address || job.name}
                                             </NavLink>
                                             <p className="text-xs text-gray-500">
-                                                {job.name} · {job.status}
+                                                {job.name}
                                             </p>
                                         </td>
 
                                         <td className="whitespace-nowrap px-6 py-4 text-gray-500">{formatDate(job.date)}</td>
+
+                                        <td className="whitespace-nowrap px-6 py-4">
+                                            <span className="rounded-full border border-gray-300 bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
+                                                {job.status}
+                                            </span>
+                                        </td>
 
                                         <td className="px-6 py-4 text-gray-700">{cost?.supplier || "—"}</td>
 
@@ -208,7 +206,7 @@ export default function MaterialPricesPage() {
 
                             {shown.length === 0 && (
                                 <tr>
-                                    <td colSpan={6} className="px-6 py-10 text-center text-sm text-gray-500">
+                                    <td colSpan={7} className="px-6 py-10 text-center text-sm text-gray-500">
                                         No jobs match.
                                     </td>
                                 </tr>
@@ -218,7 +216,7 @@ export default function MaterialPricesPage() {
                         {totals.count > 0 && (
                             <tfoot className="border-t-2 border-gray-200 bg-gray-50 text-sm font-semibold text-gray-900">
                                 <tr>
-                                    <td className="px-6 py-3" colSpan={3}>
+                                    <td className="px-6 py-3" colSpan={4}>
                                         Total · {totals.count} job{totals.count === 1 ? "" : "s"} with a quote
                                     </td>
                                     <td className="px-6 py-3 text-right">{formatCurrency(totals.quoted)}</td>
@@ -232,6 +230,17 @@ export default function MaterialPricesPage() {
                     </table>
                 </div>
             </section>
+
+            {filtersOpen && (
+                <MaterialFiltersModal
+                    filters={filters}
+                    onChange={setFilters}
+                    onClose={() => setFiltersOpen(false)}
+                    statuses={JOB_STATUS_LIST.filter((status) => status !== "Quoted")}
+                    suppliers={suppliers}
+                    matching={shown.length}
+                />
+            )}
         </div>
     );
 }
