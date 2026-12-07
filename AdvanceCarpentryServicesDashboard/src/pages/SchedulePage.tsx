@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink } from "react-router-dom";
 
+import InvoiceDialog, {
+    INVOICE_STATUSES,
+    type NewInvoicePayload,
+} from "../components/invoices/InvoiceDialog";
 import { JOB_STATUS_LIST } from "../components/layout/NewQuoteModal";
 import { useFeedback } from "../components/ui/Feedback";
 import { TableSkeleton } from "../components/ui/Skeleton";
+import { downloadInvoice } from "../lib/downloadInvoice";
+import { formatCurrency } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import ScheduleGrid from "../components/schedule/ScheduleGrid";
 import { exportSchedulePdf } from "../components/schedule/exportSchedulePdf";
@@ -50,6 +56,9 @@ function SchedulePage() {
     const [loading, setLoading] = useState(true);
     const [weekOffset, setWeekOffset] = useState(0);
     const [selectedId, setSelectedId] = useState<string | null>(null);
+    const [invoiceOpen, setInvoiceOpen] = useState(false);
+    const [invoiceSaving, setInvoiceSaving] = useState(false);
+    const [invoiceError, setInvoiceError] = useState("");
 
     const monday = addDays(mondayOfCurrentWeek(), weekOffset * 7);
     const lastSaturday = addDays(monday, (WEEKS - 1) * 7 + 5);
@@ -143,6 +152,65 @@ function SchedulePage() {
         try {
             await request(
                 `${API}/quoted-jobs/${jobId}`,
+                jsonInit("PATCH", { status }),
+            );
+        } catch (error) {
+            set(previous);
+            fail(error);
+        }
+    }
+
+    async function createInvoice(jobId: string, payload: NewInvoicePayload) {
+        setInvoiceSaving(true);
+        setInvoiceError("");
+
+        try {
+            const created = await request(
+                `${API}/quoted-jobs/${jobId}/invoices`,
+                jsonInit("POST", payload),
+            );
+
+            setJobs((current) =>
+                current.map((job) =>
+                    job.id === jobId
+                        ? { ...job, invoices: [...(job.invoices ?? []), created] }
+                        : job,
+                ),
+            );
+            setInvoiceOpen(false);
+            toast(`Added invoice #${created.invoiceNumber}.`);
+        } catch (error) {
+            setInvoiceError(
+                error instanceof Error ? error.message : "Couldn't add the invoice.",
+            );
+        } finally {
+            setInvoiceSaving(false);
+        }
+    }
+
+    async function changeInvoiceStatus(jobId: string, invoiceId: string, status: string) {
+        const previous = jobs
+            .find((job) => job.id === jobId)
+            ?.invoices?.find((invoice) => invoice.id === invoiceId)?.status;
+        const set = (value?: string) =>
+            setJobs((current) =>
+                current.map((job) =>
+                    job.id === jobId
+                        ? {
+                              ...job,
+                              invoices: job.invoices?.map((invoice) =>
+                                  invoice.id === invoiceId ? { ...invoice, status: value } : invoice,
+                              ),
+                          }
+                        : job,
+                ),
+            );
+
+        set(status);
+
+        try {
+            await request(
+                `${API}/quoted-jobs/${jobId}/invoices/${invoiceId}`,
                 jsonInit("PATCH", { status }),
             );
         } catch (error) {
@@ -278,9 +346,9 @@ function SchedulePage() {
                 it, click it for more options.
             </p>
 
-            {selected && selectedJob && (
+            {selected && selectedJob && !invoiceOpen && (
                 <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-4">
-                    <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
+                    <div className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
                         <h2 className="text-lg font-semibold text-gray-900">
                             {selectedJob.address}
                         </h2>
@@ -315,9 +383,84 @@ function SchedulePage() {
                             </select>
                         </label>
 
+                        <div className="mt-4">
+                            <div className="flex items-center justify-between">
+                                <p className="text-sm text-gray-700">Invoices</p>
+
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setInvoiceError("");
+                                        setInvoiceOpen(true);
+                                    }}
+                                    className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100"
+                                >
+                                    Generate invoice
+                                </button>
+                            </div>
+
+                            {(selectedJob.invoices ?? []).length === 0 ? (
+                                <p className="mt-2 text-xs text-gray-500">
+                                    No invoices issued yet.
+                                </p>
+                            ) : (
+                                <ul className="mt-2 space-y-2">
+                                    {(selectedJob.invoices ?? []).map((invoice) => (
+                                        <li
+                                            key={invoice.id}
+                                            className="flex flex-wrap items-center gap-2 text-sm text-gray-700"
+                                        >
+                                            <span className="font-medium text-gray-900">
+                                                #{invoice.invoiceNumber}
+                                            </span>
+                                            <span className="tabular-nums">
+                                                {formatCurrency(invoice.amountIncGst)}
+                                            </span>
+
+                                            <select
+                                                value={invoice.status ?? "Sent"}
+                                                onChange={(event) =>
+                                                    void changeInvoiceStatus(
+                                                        selectedJob.id,
+                                                        invoice.id,
+                                                        event.target.value,
+                                                    )
+                                                }
+                                                aria-label={`Status of invoice ${invoice.invoiceNumber}`}
+                                                className="ml-auto cursor-pointer rounded-full border border-gray-300 bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-200"
+                                            >
+                                                {INVOICE_STATUSES.map((status) => (
+                                                    <option key={status} value={status}>
+                                                        {status}
+                                                    </option>
+                                                ))}
+                                            </select>
+
+                                            {(["pdf", "docx"] as const).map((format) => (
+                                                <button
+                                                    key={format}
+                                                    type="button"
+                                                    onClick={() =>
+                                                        downloadInvoice(
+                                                            selectedJob.id,
+                                                            invoice.id,
+                                                            format,
+                                                        ).catch(fail)
+                                                    }
+                                                    className="rounded-lg border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100"
+                                                >
+                                                    {format === "pdf" ? "PDF" : "Word"}
+                                                </button>
+                                            ))}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+
                         <NavLink
                             to={`/jobs/${selectedJob.id}`}
-                            className="mt-2 inline-block text-sm font-medium text-blue-600 hover:underline"
+                            className="mt-4 inline-block text-sm font-medium text-blue-600 hover:underline"
                         >
                             Open job
                         </NavLink>
@@ -350,6 +493,27 @@ function SchedulePage() {
                     </div>
                 </div>
             )}
+
+            <InvoiceDialog
+                isOpen={invoiceOpen}
+                isSubmitting={invoiceSaving}
+                error={invoiceError}
+                job={
+                    selectedJob && {
+                        name: selectedJob.name,
+                        address: selectedJob.address,
+                        inclGst: selectedJob.inclGst,
+                        invoicedToDate: (selectedJob.invoices ?? []).reduce(
+                            (sum, invoice) => sum + invoice.amountIncGst,
+                            0,
+                        ),
+                    }
+                }
+                onClose={() => setInvoiceOpen(false)}
+                onSubmit={(payload) =>
+                    selectedJob && void createInvoice(selectedJob.id, payload)
+                }
+            />
         </div>
     );
 }

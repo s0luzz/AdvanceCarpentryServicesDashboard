@@ -5,6 +5,13 @@ export type ScheduleEntry = {
     end: string;
 };
 
+export type ScheduleInvoice = {
+    id: string;
+    invoiceNumber: number;
+    amountIncGst: number;
+    status?: string;
+};
+
 export type ScheduleJob = {
     id: string;
     name: string;
@@ -12,6 +19,7 @@ export type ScheduleJob = {
     status?: string;
     inclGst?: number;
     steelSent?: boolean;
+    invoices?: ScheduleInvoice[];
     date?: string; // when the job was added (ISO)
 };
 
