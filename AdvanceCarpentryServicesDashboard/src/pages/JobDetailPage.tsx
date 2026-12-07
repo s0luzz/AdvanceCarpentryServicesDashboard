@@ -27,9 +27,10 @@ import QuoteDialog, {
     type SavedQuote,
 } from "../components/quotes/QuoteDialog";
 import { downloadInvoice, downloadQuote } from "../lib/downloadInvoice";
+import { downloadJobAssets, type JobAsset } from "../lib/downloadJobAssets";
 import { patchJob } from "../lib/patchJob";
 import { formatCurrency, formatDate } from "../lib/format";
-import type { SupplierCost } from "../lib/supplierCost";
+import { fileUrl as supplierFileUrl, type SupplierCost } from "../lib/supplierCost";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 type AttachedFile = {
@@ -128,6 +129,8 @@ function JobDetailPage() {
         isUploading,
         setIsUploading,
     ] = useState(false);
+
+    const [isDownloadingAll, setIsDownloadingAll] = useState(false);
 
     const [
         deletingFileId,
@@ -684,6 +687,47 @@ function JobDetailPage() {
         );
     }
 
+    // Plans, then the supplier's quote evidence and invoice files.
+    async function handleDownloadAll() {
+        if (!jobDetails) {
+            return;
+        }
+
+        const cost = jobDetails.supplierCost;
+        const supplier = [
+            ...(cost?.evidence ?? []),
+            ...(cost?.invoices ?? []).flatMap((invoice) => (invoice.file ? [invoice.file] : [])),
+        ];
+        const assets: JobAsset[] = [
+            ...jobDetails.files.map((file) => ({
+                folder: "Plans",
+                name: file.originalName,
+                url: getFileUrl(file),
+            })),
+            ...supplier.map((file) => ({
+                folder: "Supplier",
+                name: file.name,
+                url: supplierFileUrl(jobDetails.id, file.id),
+            })),
+        ];
+
+        setIsDownloadingAll(true);
+
+        try {
+            await downloadJobAssets(
+                assets,
+                `${(jobDetails.address || jobDetails.name).replace(/[\\/:*?"<>|]+/g, "")} - Files.zip`,
+            );
+        } catch (error) {
+            toast({
+                message: error instanceof Error ? error.message : "Couldn't download the files.",
+                tone: "error",
+            });
+        } finally {
+            setIsDownloadingAll(false);
+        }
+    }
+
     function getFileUrl(
         file: AttachedFile,
     ) {
@@ -1188,6 +1232,20 @@ function JobDetailPage() {
                                                 0}{" "}
                                             files
                                         </span>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => void handleDownloadAll()}
+                                            disabled={
+                                                isDownloadingAll ||
+                                                (jobDetails.files.length === 0 &&
+                                                    !jobDetails.supplierCost?.evidence.length &&
+                                                    !jobDetails.supplierCost?.invoices.some((invoice) => invoice.file))
+                                            }
+                                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40"
+                                        >
+                                            {isDownloadingAll ? "Zipping..." : "Download all files"}
+                                        </button>
 
                                         <button
                                             type="button"
