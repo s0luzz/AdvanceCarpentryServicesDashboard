@@ -6,6 +6,7 @@ import InvoiceDialog, {
     type InvoiceStatus,
     type NewInvoicePayload,
 } from "../components/invoices/InvoiceDialog";
+import { exportInvoiceReport } from "../lib/invoiceReport";
 import { downloadInvoice } from "../lib/downloadInvoice";
 import { useFeedback } from "../components/ui/Feedback";
 import { TableSkeleton } from "../components/ui/Skeleton";
@@ -261,6 +262,32 @@ export default function InvoicesPage() {
                         </p>
                     </div>
 
+                    <div className="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        onClick={() =>
+                            exportInvoiceReport(
+                                filteredRows.map(({ job, invoice }) => ({
+                                    number: invoice.invoiceNumber,
+                                    job: job.name,
+                                    address: job.address,
+                                    description: invoice.description,
+                                    date: invoice.date,
+                                    status: invoice.status ?? "Sent",
+                                    amountIncGst: invoice.amountIncGst,
+                                })),
+                                [
+                                    ...(searchTerm.trim() ? [`Search: ${searchTerm.trim()}`] : []),
+                                    ...(statusFilter !== "All" ? [`Status: ${statusFilter}`] : []),
+                                ],
+                            )
+                        }
+                        disabled={filteredRows.length === 0}
+                        className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-40"
+                    >
+                        Print report
+                    </button>
+
                     <button
                         type="button"
                         onClick={() => {
@@ -271,6 +298,7 @@ export default function InvoicesPage() {
                     >
                         Add invoice
                     </button>
+                    </div>
                 </div>
 
                 <div className="border-b border-gray-200 px-6 py-4">
