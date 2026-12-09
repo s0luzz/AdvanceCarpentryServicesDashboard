@@ -21,6 +21,7 @@ import InvoiceDialog, {
     type NewInvoicePayload,
 } from "../components/invoices/InvoiceDialog";
 import SupplierCostCard from "../components/supplier/SupplierCostCard";
+import CertificateDialog from "../components/certificates/CertificateDialog";
 import SwmsDialog from "../components/swms/SwmsDialog";
 import QuoteDialog, {
     type QuoteJob,
@@ -114,6 +115,7 @@ function JobDetailPage() {
     // the same client's last one).
     const [quoteDialogJobs, setQuoteDialogJobs] = useState<QuoteJob[] | null>(null);
     const [isSwmsOpen, setIsSwmsOpen] = useState(false);
+    const [isCertificateOpen, setIsCertificateOpen] = useState(false);
 
     useDocumentTitle(jobDetails?.name ?? "Job");
 
@@ -1466,6 +1468,14 @@ function JobDetailPage() {
 
                                         <button
                                             type="button"
+                                            onClick={() => setIsCertificateOpen(true)}
+                                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100"
+                                        >
+                                            Certificate
+                                        </button>
+
+                                        <button
+                                            type="button"
                                             onClick={() => void openQuoteDialog()}
                                             className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
                                         >
@@ -1687,6 +1697,14 @@ function JobDetailPage() {
                     )}
                 </section>
             </div>
+
+            {jobDetails && isCertificateOpen && (
+                <CertificateDialog
+                    job={jobDetails}
+                    onClose={() => setIsCertificateOpen(false)}
+                    onDone={(message) => toast(message)}
+                />
+            )}
 
             {jobDetails && isSwmsOpen && (
                 <SwmsDialog
