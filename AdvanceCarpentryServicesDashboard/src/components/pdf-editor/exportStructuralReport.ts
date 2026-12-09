@@ -2,13 +2,15 @@ import { jsPDF } from "jspdf";
 
 import { reportFileName, reportFinish, reportHeader } from "./exportBeamReport";
 
-type ReportBeam = { pageNumber: number; lengthMm: number; beamTypeId: string };
+type ReportBeam = { pageNumber: number; lengthMm: number; beamTypeId: string; markId?: string };
 type ReportPost = { pageNumber: number; costDollars: number };
 
 export type StructuralReportFile = {
   name: string;
   beams: ReportBeam[];
   posts: ReportPost[];
+  // The beam table (SB1 = 310UB...) the beams were picked from.
+  beamMarks?: { id: string; mark: string }[];
 };
 
 type ReportOptions = {
@@ -21,10 +23,11 @@ type ReportOptions = {
   ratePerKg: number;
 };
 
-type Row = { beam: string; lengthM: number; qty: number; kg: number };
+type Row = { mark: string; beam: string; roundedM: number; exactM: number; kg: number };
 
 const money = (value: number) =>
   `$${value.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const metres = (value: number, places: number) => `${value.toFixed(places)} m`;
 const kgText = (value: number) =>
   `${value.toLocaleString("en-AU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg`;
 
@@ -33,7 +36,7 @@ export function exportStructuralReport({ client, address, beamTypes, files, kgFa
   const margin = 48;
   const width = pdf.internal.pageSize.getWidth();
   const height = pdf.internal.pageSize.getHeight();
-  const columns = { beam: margin, qty: margin + 200, length: margin + 265, weight: margin + 360 };
+  const columns = { mark: margin, beam: margin + 60, rounded: margin + 235, exact: margin + 315, weight: margin + 400 };
   const withSteel = files.filter((file) => file.beams.length || file.posts.length);
   const kgOf = (beam: ReportBeam) => {
     const type = beamTypes.find((item) => item.id === beam.beamTypeId);
@@ -56,9 +59,10 @@ export function exportStructuralReport({ client, address, beamTypes, files, kgFa
 
   const heading = () => {
     pdf.setFont("helvetica", "bold").setFontSize(10);
-    pdf.text("BEAM", columns.beam, y);
-    pdf.text("QTY", columns.qty, y);
-    pdf.text("LENGTH", columns.length, y);
+    pdf.text("MARK", columns.mark, y);
+    pdf.text("BEAM TYPE", columns.beam, y);
+    pdf.text("ROUNDED", columns.rounded, y);
+    pdf.text("EXACT", columns.exact, y);
     pdf.text("WEIGHT", columns.weight, y);
     pdf.setDrawColor(150).line(margin, y + 6, width - margin, y + 6);
     y += 22;
@@ -70,18 +74,17 @@ export function exportStructuralReport({ client, address, beamTypes, files, kgFa
     for (const page of pages) {
       const beams = file.beams.filter((beam) => beam.pageNumber === page);
       const posts = file.posts.filter((post) => post.pageNumber === page);
-      const rows = new Map<string, Row>();
+      const rows: Row[] = beams.map((beam) => {
+        const type = beamTypes.find((item) => item.id === beam.beamTypeId);
 
-      for (const beam of beams) {
-        const name = beamTypes.find((item) => item.id === beam.beamTypeId)?.name ?? "(no type)";
-        const lengthM = Math.round(beam.lengthMm / 100) / 10;
-        const key = `${name}|${lengthM}`;
-        const row = rows.get(key) ?? { beam: name, lengthM, qty: 0, kg: 0 };
-
-        row.qty += 1;
-        row.kg += kgOf(beam);
-        rows.set(key, row);
-      }
+        return {
+          mark: file.beamMarks?.find((item) => item.id === beam.markId)?.mark ?? "-",
+          beam: type ? `${type.name} (${type.kgPerMetre} kg/m)` : "(no type)",
+          roundedM: Math.round(beam.lengthMm / 100) / 10,
+          exactM: beam.lengthMm / 1000,
+          kg: kgOf(beam),
+        };
+      });
 
       ensure(90);
       pdf.setFont("helvetica", "bold").setFontSize(12);
@@ -90,13 +93,23 @@ export function exportStructuralReport({ client, address, beamTypes, files, kgFa
       heading();
       pdf.setFont("helvetica", "normal").setFontSize(12);
 
-      const sorted = [...rows.values()].sort((a, b) => a.beam.localeCompare(b.beam) || b.lengthM - a.lengthM);
+      const sorted = rows.sort(
+        (a, b) =>
+          // Unmarked beams ("-") go last.
+          (a.mark === "-" ? 1 : 0) - (b.mark === "-" ? 1 : 0) ||
+          a.mark.localeCompare(b.mark, undefined, { numeric: true }) ||
+          a.beam.localeCompare(b.beam) ||
+          b.exactM - a.exactM,
+      );
+
+      pdf.setFontSize(11);
 
       for (const row of sorted) {
         ensure(20);
-        pdf.text(row.beam, columns.beam, y);
-        pdf.text(`x${row.qty}`, columns.qty, y);
-        pdf.text(`@${row.lengthM.toFixed(1)}m`, columns.length, y);
+        pdf.text(row.mark, columns.mark, y);
+        pdf.text(row.beam, columns.beam, y, { maxWidth: columns.rounded - columns.beam - 8 });
+        pdf.text(metres(row.roundedM, 1), columns.rounded, y);
+        pdf.text(metres(row.exactM, 3), columns.exact, y);
         pdf.text(kgText(row.kg), columns.weight, y);
         y += 20;
       }
@@ -105,8 +118,8 @@ export function exportStructuralReport({ client, address, beamTypes, files, kgFa
         const cost = posts.reduce((sum, post) => sum + post.costDollars, 0);
 
         ensure(20);
-        pdf.text("Posts", columns.beam, y);
-        pdf.text(`x${posts.length}`, columns.qty, y);
+        pdf.text("Posts", columns.mark, y);
+        pdf.text(`x${posts.length}`, columns.beam, y);
         pdf.text(money(cost), columns.weight, y);
         y += 20;
         totalPosts += posts.length;

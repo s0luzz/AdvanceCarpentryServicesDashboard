@@ -12,6 +12,7 @@ import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
 import { formatCurrency } from "../lib/format";
+import BeamMarkTable, { type BeamMark } from "./BeamMarkTable";
 import { exportStructuralReport } from "./pdf-editor/exportStructuralReport";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -114,6 +115,8 @@ type SteelBeam = {
   end: Point;
   lengthMm: number;
   beamTypeId: string;
+  // The beam table row this beam was picked from (SB1...).
+  markId?: string;
 };
 
 type SteelPost = {
@@ -144,6 +147,7 @@ type SavedTakeoff = {
   areaBoxes: AreaBox[];
   beams: SteelBeam[];
   posts: SteelPost[];
+  beamMarks: BeamMark[];
 
   assignedPageWallTotals: Record<
     number,
@@ -198,6 +202,7 @@ function createEmptyTakeoff(): SavedTakeoff {
     areaBoxes: [],
     beams: [],
     posts: [],
+    beamMarks: [],
     assignedPageWallTotals: {},
     assignedPageAreaTotals: {},
     retainScaleAcrossPages: false,
@@ -549,6 +554,10 @@ function parseSavedTakeoff(
         ? takeoff.posts
         : [],
 
+    beamMarks: Array.isArray(takeoff.beamMarks)
+      ? takeoff.beamMarks
+      : [],
+
     assignedPageWallTotals:
       takeoff.assignedPageWallTotals &&
       typeof takeoff.assignedPageWallTotals ===
@@ -753,6 +762,11 @@ export default function PdfViewer({
     selectedBeamTypeId,
     setSelectedBeamTypeId,
   ] = useState("");
+
+  const [beamMarks, setBeamMarks] = useState<BeamMark[]>([]);
+  const [markTableOpen, setMarkTableOpen] = useState(false);
+  // The beam table row chosen in the beam dialog ("" = a plain beam type).
+  const [selectedMarkId, setSelectedMarkId] = useState("");
 
   const [
     isCreatingBeamType,
@@ -1058,7 +1072,7 @@ export default function PdfViewer({
         address: job.address ?? "",
         beamTypes,
         files: [
-          { name: fileId ? nameOf(fileId) : "Plan", beams, posts },
+          { name: fileId ? nameOf(fileId) : "Plan", beams, posts, beamMarks },
           ...saved.map(([id, value]) => ({ name: nameOf(id), ...parseSavedTakeoff(value) })),
         ],
         kgFactor: STEEL_BEAM_DOUBLING_FACTOR,
@@ -1571,6 +1585,8 @@ export default function PdfViewer({
 
         setPosts(saved.posts);
 
+        setBeamMarks(saved.beamMarks);
+
         setAssignedPageWallTotals(
           saved.assignedPageWallTotals,
         );
@@ -1645,6 +1661,7 @@ export default function PdfViewer({
               areaBoxes,
               beams,
               posts,
+              beamMarks,
               assignedPageWallTotals,
               assignedPageAreaTotals,
               retainScaleAcrossPages,
@@ -1799,6 +1816,7 @@ export default function PdfViewer({
     areaBoxes,
     beams,
     posts,
+    beamMarks,
     assignedPageWallTotals,
     assignedPageAreaTotals,
     retainScaleAcrossPages,
@@ -3292,8 +3310,12 @@ export default function PdfViewer({
       lengthMm,
     });
 
+    setSelectedMarkId(beamMarks[0]?.id ?? "");
+
     setSelectedBeamTypeId(
-      sortedBeamTypes[0]?.id ?? "",
+      beamMarks[0]?.beamTypeId ??
+        sortedBeamTypes[0]?.id ??
+        "",
     );
 
     setBeamDrawStart(null);
@@ -3320,6 +3342,9 @@ export default function PdfViewer({
           pendingBeam.lengthMm,
         beamTypeId:
           selectedBeamTypeId,
+        ...(selectedMarkId
+          ? { markId: selectedMarkId }
+          : {}),
       },
     ]);
 
@@ -3328,6 +3353,57 @@ export default function PdfViewer({
 
   function cancelBeam() {
     setPendingBeam(null);
+  }
+
+  async function addBeamType(
+    name: string,
+    kgPerMetre: number,
+  ) {
+    const response = await fetch(
+      `${API_URL}/api/beam-types`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type":
+            "application/json",
+        },
+        body: JSON.stringify({
+          name,
+          kgPerMetre,
+        }),
+      },
+    );
+
+    const created =
+      await readJsonResponse<BeamType>(
+        response,
+        "Unable to create beam type",
+      );
+
+    setBeamTypes((current) => [
+      ...current,
+      created,
+    ]);
+
+    return created;
+  }
+
+  // The beam table changed: beams already picked from a mark take its
+  // (possibly new) beam type.
+  function saveBeamMarks(marks: BeamMark[]) {
+    setBeamMarks(marks);
+    setBeams((current) =>
+      current.map((beam) => {
+        const mark = marks.find(
+          (item) => item.id === beam.markId,
+        );
+
+        return mark
+          ? { ...beam, beamTypeId: mark.beamTypeId }
+          : beam;
+      }),
+    );
+    setMarkTableOpen(false);
   }
 
   async function createBeamType() {
@@ -3350,31 +3426,12 @@ export default function PdfViewer({
     }
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/beam-types`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type":
-              "application/json",
-          },
-          body: JSON.stringify({
-            name: newBeamTypeName.trim(),
-            kgPerMetre,
-          }),
-        },
+      const created = await addBeamType(
+        newBeamTypeName.trim(),
+        kgPerMetre,
       );
 
-      const created =
-        await readJsonResponse<BeamType>(
-          response,
-          "Unable to create beam type",
-        );
-
-      setBeamTypes((current) => [
-        ...current,
-        created,
-      ]);
+      setSelectedMarkId("");
 
       setSelectedBeamTypeId(
         created.id,
@@ -4629,6 +4686,18 @@ export default function PdfViewer({
             >
               Select Posts
             </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setMarkTableOpen(true)
+              }
+              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Beam Table
+              {beamMarks.length > 0 &&
+                ` (${beamMarks.length})`}
+            </button>
           </>
         )}
 
@@ -5540,6 +5609,19 @@ export default function PdfViewer({
                             beam.beamTypeId,
                         );
 
+                      const markName =
+                        beamMarks.find(
+                          (item) =>
+                            item.id ===
+                            beam.markId,
+                        )?.mark;
+
+                      const label =
+                        markName
+                          ? `${markName} - ${beamType?.name ?? "Unknown"}`
+                          : (beamType?.name ??
+                            "Unknown");
+
                       return (
                         <g
                           key={
@@ -5600,11 +5682,11 @@ export default function PdfViewer({
                             <rect
                               x={`${midpointX * 100}%`}
                               y={`${midpointY * 100}%`}
-                              width="110"
+                              width={Math.max(110, label.length * 8 + 20)}
                               height="28"
                               rx="6"
                               fill="#ea580c"
-                              transform="translate(-55 -14)"
+                              transform={`translate(${-Math.max(110, label.length * 8 + 20) / 2} -14)`}
                             />
 
                             <text
@@ -5616,8 +5698,7 @@ export default function PdfViewer({
                               fontSize="12"
                               fontWeight="600"
                             >
-                              {beamType?.name ??
-                                "Unknown"}
+                              {label}
                             </text>
                           </g>
                         </g>
@@ -5927,6 +6008,18 @@ export default function PdfViewer({
         </div>
       )}
 
+      {markTableOpen && (
+        <BeamMarkTable
+          marks={beamMarks}
+          beamTypes={beamTypes}
+          onCreateType={addBeamType}
+          onSave={saveBeamMarks}
+          onClose={() =>
+            setMarkTableOpen(false)
+          }
+        />
+      )}
+
       {pendingBeam && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl">
@@ -5947,45 +6040,98 @@ export default function PdfViewer({
                 <select
                   autoFocus
                   value={
-                    selectedBeamTypeId
+                    selectedMarkId
+                      ? `m:${selectedMarkId}`
+                      : `t:${selectedBeamTypeId}`
                   }
                   onChange={(
                     event,
-                  ) =>
+                  ) => {
+                    const [kind, id] =
+                      [
+                        event.target.value.slice(0, 1),
+                        event.target.value.slice(2),
+                      ];
+                    const mark =
+                      kind === "m"
+                        ? beamMarks.find(
+                            (item) =>
+                              item.id ===
+                              id,
+                          )
+                        : undefined;
+
+                    setSelectedMarkId(
+                      mark?.id ?? "",
+                    );
                     setSelectedBeamTypeId(
-                      event.target
-                        .value,
-                    )
-                  }
+                      mark?.beamTypeId ??
+                        id,
+                    );
+                  }}
                   className="mt-5 w-full rounded-lg border border-slate-300 px-3 py-2"
                 >
                   {sortedBeamTypes.length ===
                     0 && (
-                    <option value="">
+                    <option value="t:">
                       No beam types
                       yet
                     </option>
                   )}
 
-                  {sortedBeamTypes.map(
-                    (type) => (
-                      <option
-                        key={
-                          type.id
-                        }
-                        value={
-                          type.id
-                        }
-                      >
-                        {type.name}{" "}
-                        (
-                        {
-                          type.kgPerMetre
-                        }{" "}
-                        kg/m)
-                      </option>
-                    ),
+                  {beamMarks.length >
+                    0 && (
+                    <optgroup label="Beam table">
+                      {beamMarks.map(
+                        (mark) => {
+                          const type =
+                            beamTypes.find(
+                              (item) =>
+                                item.id ===
+                                mark.beamTypeId,
+                            );
+
+                          return (
+                            <option
+                              key={
+                                mark.id
+                              }
+                              value={`m:${mark.id}`}
+                            >
+                              {mark.mark}{" "}
+                              -{" "}
+                              {type?.name ??
+                                "?"}{" "}
+                              (
+                              {type?.kgPerMetre ??
+                                0}{" "}
+                              kg/m)
+                            </option>
+                          );
+                        },
+                      )}
+                    </optgroup>
                   )}
+
+                  <optgroup label="All beam types">
+                    {sortedBeamTypes.map(
+                      (type) => (
+                        <option
+                          key={
+                            type.id
+                          }
+                          value={`t:${type.id}`}
+                        >
+                          {type.name}{" "}
+                          (
+                          {
+                            type.kgPerMetre
+                          }{" "}
+                          kg/m)
+                        </option>
+                      ),
+                    )}
+                  </optgroup>
                 </select>
 
                 <button
